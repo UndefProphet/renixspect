@@ -1226,7 +1226,13 @@ impl App {
             return;
         }
         let cur = self.selection_of(path) as i64;
-        let next = (cur + delta).clamp(0, len as i64 - 1) as usize;
+        // Single-step movement wraps around both ends; page/half-page
+        // jumps clamp.
+        let next = if delta == 1 || delta == -1 {
+            (cur + delta).rem_euclid(len as i64) as usize
+        } else {
+            (cur + delta).clamp(0, len as i64 - 1) as usize
+        };
         self.selections.insert(path.to_vec(), next);
     }
 
@@ -1609,9 +1615,19 @@ impl App {
         let len = self.store.bookmarks.len();
         match action {
             Action::Down => {
-                self.bookmark_sel = (self.bookmark_sel + 1).min(len.saturating_sub(1));
+                self.bookmark_sel = if len > 0 {
+                    (self.bookmark_sel + 1) % len
+                } else {
+                    0
+                };
             }
-            Action::Up => self.bookmark_sel = self.bookmark_sel.saturating_sub(1),
+            Action::Up => {
+                self.bookmark_sel = if len > 0 {
+                    (self.bookmark_sel + len - 1) % len
+                } else {
+                    0
+                }
+            }
             Action::Top => self.bookmark_sel = 0,
             Action::Bottom => self.bookmark_sel = len.saturating_sub(1),
             Action::Back => self.screen = Screen::Browser,
@@ -1644,9 +1660,19 @@ impl App {
         let len = self.store.history.len();
         match action {
             Action::Down => {
-                self.history_sel = (self.history_sel + 1).min(len.saturating_sub(1));
+                self.history_sel = if len > 0 {
+                    (self.history_sel + 1) % len
+                } else {
+                    0
+                };
             }
-            Action::Up => self.history_sel = self.history_sel.saturating_sub(1),
+            Action::Up => {
+                self.history_sel = if len > 0 {
+                    (self.history_sel + len - 1) % len
+                } else {
+                    0
+                }
+            }
             Action::Top => self.history_sel = 0,
             Action::Bottom => self.history_sel = len.saturating_sub(1),
             Action::Back => self.screen = Screen::Browser,
