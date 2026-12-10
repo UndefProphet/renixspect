@@ -21,6 +21,11 @@ A from-scratch variant inspired by the unmaintained
 </p>
 <p align="center"><i>while loading → loaded</i></p>
 
+<p align="center">
+  <img src="assets/repl.png" alt="renixspect repl box with nix-repl> nixosConfigurations evaluated above the prompt" width="100%" />
+</p>
+<p align="center"><i>the built-in repl — type a path and the inspector navigates there</i></p>
+
 ## Usage
 
 ```
