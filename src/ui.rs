@@ -278,6 +278,9 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
                 None => {
                     if app.error_at(&current).is_some() {
                         vec![ListItem::new("(error — see preview)")]
+                    } else if app.node_at(&current).is_some() {
+                        // Scalar/function node: no children to list.
+                        vec![ListItem::new("(leaf value — see preview)")]
                     } else {
                         vec![ListItem::new("(loading…)")]
                     }

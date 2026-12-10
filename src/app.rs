@@ -477,6 +477,9 @@ pub struct App {
     virtual_root_children: Option<Vec<String>>,
     /// Assignments from the in-flight repl line, stored on success.
     pending_assignments: Option<Vec<(String, String)>>,
+    /// (parent path, segment) awaiting landing verification after a
+    /// fallback pop — see `resolve_fallback_landing`.
+    fallback_check: Option<(Vec<String>, String)>,
     repl_completion: Option<(Vec<String>, usize)>, // (candidates, idx)
     busy_since: Option<Instant>,
 
@@ -533,6 +536,7 @@ impl App {
             repl_assignments: Vec::new(),
             virtual_root_children: None,
             pending_assignments: None,
+            fallback_check: None,
             repl_completion: None,
             busy_since: None,
             status: warning.unwrap_or_default(),
@@ -899,6 +903,13 @@ impl App {
                     match result {
                         Ok(node) => {
                             arrived_container = node.children().is_some();
+                            let was_container = matches!(
+                                self.cache.get(&path),
+                                Some(CacheEntry::Ready {
+                                    node: Node::Attrs(_) | Node::List(_),
+                                    ..
+                                })
+                            );
                             if let Some(children) = node.children() {
                                 let len = children.len();
                                 let sel = self.selections.entry(path.clone()).or_insert(0);
@@ -918,6 +929,24 @@ impl App {
                             );
                             if is_root {
                                 self.refresh_virtual_root();
+                            }
+                            if self
+                                .fallback_check
+                                .as_ref()
+                                .is_some_and(|(p, _)| p == &arrived_path)
+                            {
+                                self.resolve_fallback_landing(&arrived_path);
+                            } else if arrived_is_current
+                                && was_container
+                                && !arrived_container
+                                && self.stack.len() > 1
+                            {
+                                // The current node itself retyped from a
+                                // container to a leaf (e.g. file edit +
+                                // refresh, or a repl reassignment):
+                                // fall back to its parent container with
+                                // this segment selected there.
+                                self.fallback_one_level();
                             }
                         }
                         Err(e) => {
@@ -1082,6 +1111,20 @@ impl App {
                                 if self.current_path().is_empty() {
                                     self.ensure_selection_fetch();
                                 }
+                                // If we are inside a reassigned variable,
+                                // force-revalidate the current path: if
+                                // its shape changed underneath us, the
+                                // fetch error walks us back stepwise to
+                                // the deepest level that still exists.
+                                let current = self.current_path().to_vec();
+                                if let Some(first) = current.first() {
+                                    if new_names.iter().any(|n| n == first) {
+                                        self.ensure_fetch_forced(&current);
+                                        if self.children_of(&current).is_some() {
+                                            self.ensure_kinds_forced(&current);
+                                        }
+                                    }
+                                }
                             }
                             self.repl_output = Some(format!("nix-repl> {}\n{}", line, text));
                         }
@@ -1103,12 +1146,67 @@ impl App {
     /// parent with a forced fetch. If the parent's fetch also fails,
     /// its reply repeats this — landing on the deepest ancestor that
     /// still evaluates (at worst the root, where the error is shown).
+    /// After a fallback pop, verify the landed parent still contains
+    /// the segment we came from. If it doesn't (renamed/removed — the
+    /// parent may even be an empty set now), pop again; if the parent
+    /// became a leaf, that's a valid landing. Restores the selection
+    /// to the segment's actual new position when keeping the level.
+    fn resolve_fallback_landing(&mut self, parent: &[String]) {
+        let Some((check_parent, segment)) = self.fallback_check.take() else {
+            return;
+        };
+        if check_parent.as_slice() != parent || parent != self.current_path() {
+            return; // user navigated away meanwhile: just drop the check
+        }
+        enum Act {
+            Keep(usize),
+            Pop,
+            LeafKeep,
+            RootMissing,
+        }
+        let act = match self.node_at(parent) {
+            Some(Node::Attrs(keys) | Node::List(keys)) => {
+                // At the root, assignments are displayed merged with
+                // the real children — look the segment up there.
+                let pos = if parent.is_empty() {
+                    self.children_of_display(parent)
+                        .and_then(|c| c.iter().position(|k| k == &segment))
+                } else {
+                    keys.iter().position(|k| k == &segment)
+                };
+                match pos {
+                    Some(pos) => Act::Keep(pos),
+                    None if parent.is_empty() => Act::RootMissing,
+                    None => Act::Pop,
+                }
+            }
+            // A parent that itself became a leaf is not a useful
+            // landing spot (its list pane would be a dead end): keep
+            // popping, unless it's the root itself.
+            _ if parent.is_empty() => Act::LeafKeep,
+            _ => Act::Pop,
+        };
+        match act {
+            Act::Keep(pos) => {
+                self.selections.insert(parent.to_vec(), pos);
+            }
+            Act::Pop => self.fallback_one_level(),
+            Act::LeafKeep => {}
+            Act::RootMissing => {
+                self.selections.insert(Vec::new(), 0);
+            }
+        }
+    }
+
     fn fallback_one_level(&mut self) {
         if self.stack.len() <= 1 {
+            self.fallback_check = None;
             return;
         }
+        let segment = self.current_path().last().cloned().unwrap_or_default();
         self.stack.pop();
         let now = self.current_path().to_vec();
+        self.fallback_check = Some((now.clone(), segment));
         self.status = format!("Path changed — fell back to {}", format_path(&now));
         self.ensure_fetch_forced(&now);
         self.prefetch_children(&now);
@@ -2317,15 +2415,36 @@ mod tests {
 
         // Must fall back stepwise to [many] (a and x are both gone).
         let many = vec!["many".to_string()];
+        // `a` was renamed to `z`, so neither [many,a,x] nor [many,a]
+        // nor keeping the stale segment under [many] is valid: the
+        // fallback lands at the root with `many` selected.
         let deadline = Instant::now() + Duration::from_secs(60);
-        while Instant::now() < deadline && app.current_path() != many.as_slice() {
+        while Instant::now() < deadline && !app.current_path().is_empty() {
             app.poll_replies();
             std::thread::sleep(Duration::from_millis(10));
         }
+        assert!(
+            app.current_path().is_empty(),
+            "did not fall back to root, at {:?}",
+            app.current_path()
+        );
+        // Selection snaps to `many` when the root refetch lands and
+        // the fallback landing check runs.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline
+            && app
+                .display_child_name(&[], app.selection_of(&[]))
+                .as_deref()
+                != Some("many")
+        {
+            app.poll_replies();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let selected = app.display_child_name(&[], app.selection_of(&[]));
         assert_eq!(
-            app.current_path(),
-            many.as_slice(),
-            "did not fall back to [many]"
+            selected.as_deref(),
+            Some("many"),
+            "root selection is not many"
         );
         // The parent's refreshed list arrives asynchronously right after.
         let deadline = Instant::now() + Duration::from_secs(30);
