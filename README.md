@@ -15,6 +15,8 @@ An interactive TUI for inspecting Nix flakes and arbitrary Nix expressions.
 A from-scratch variant inspired by the unmaintained
 [nix-inspect](https://github.com/bluskript/nix-inspect).
 
+![renixspect inspecting nixosConfigurations.lap.config.services](assets/inspecting-laptop-config.png)
+
 ## Usage
 
 ```
