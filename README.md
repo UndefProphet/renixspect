@@ -84,39 +84,42 @@ Colors live under `[theme]` in the same file. A value is a color name
 
 ```toml
 [theme]
-# Base colors
-foreground            = "#ebdbb2"
-background            = "#282828"
-background_opacity    = 1.0   # <1.0 = transparent (terminal shows through)   # optional; defaults to the terminal's
-accent                = "#fabd2f"
-highlight_foreground  = "#282828"
-highlight_background  = "#fabd2f"
-border                = "#504945"
-dim                   = "#928374"
-error                 = "#fb4934"
+# Base colors. The defaults are deliberately unopinionated: they use
+# your terminal's own foreground/background ("reset") with cyan only as
+# the accent/selection color and darkgray for secondary text+borders.
+foreground            = "reset"
+background            = "reset"
+background_opacity    = 1.0   # <1.0 = transparent (terminal shows through)
+accent                = "cyan"
+highlight_foreground  = "black"
+highlight_background  = "cyan"
+border                = "darkgray"
+dim                   = "darkgray"
+error                 = "red"
 # Granular overrides (fall back to the base keys above)
-header_title          = "#fabd2f"
-header_text           = "#ebdbb2"
-status                = "#ebdbb2"
-hint                  = "#928374"
-list_border           = "#504945"
-preview_border        = "#504945"
-repl_border           = "#504945"
-list_text             = "#ebdbb2"
-annotation            = "#928374"
-kind                  = "#fabd2f"
-value                 = "#ebdbb2"
-# Per-value-type colors (annotations + preview summary)
-type_set              = "#83a598"
-type_list             = "#fe8019"
-type_string           = "#b8bb26"
-type_int              = "#d3869b"
-type_float            = "#d3869b"
-type_bool             = "#d65d0e"
-type_path             = "#8ec07c"
-type_null             = "#928374"
-type_lambda           = "#b16286"
-type_error            = "#fb4934"
+header_title          = "cyan"
+header_text           = "reset"
+status                = "reset"
+hint                  = "darkgray"
+list_border           = "darkgray"
+preview_border        = "darkgray"
+repl_border           = "darkgray"
+list_text             = "reset"
+annotation            = "darkgray"
+kind                  = "cyan"
+value                 = "reset"
+# Per-value-type colors (annotations + preview summary). Each type
+# gets its own basic ANSI color by default.
+type_set              = "blue"
+type_list             = "green"
+type_string           = "yellow"
+type_int              = "magenta"
+type_float            = "cyan"
+type_bool             = "lightgreen"
+type_path             = "lightblue"
+type_null             = "gray"
+type_lambda           = "lightmagenta"
+type_error            = "lightred"
 ```
 
 Every key is optional: base keys (`foreground`, `accent`, `border`,
