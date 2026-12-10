@@ -1,0 +1,86 @@
+# Example renixspect configuration.
+# Copy to ~/.config/renixspect/config.toml (or $XDG_CONFIG_HOME/renixspect/config.toml)
+# and edit freely. All sections/keys below are the defaults.
+
+# renixspect configuration
+# This file is only created once; edit it freely, it is never overwritten.
+#
+# Keybindings live under [keybindings]: action = [keys].
+# A key is a single character ("j", "G", "/", ":") or a name:
+#   esc, enter, tab, backtab, backspace, space, up, down, left, right,
+#   home, end, pageup, pagedown, delete, insert
+# Prefix with ctrl- or alt- for modifiers, e.g. "ctrl-d", "alt-x".
+# Actions you omit keep their default binding. An action with an empty
+# list ("quit = []") unbinds it.
+
+[keybindings]
+quit           = ["q"]
+down           = ["j", "down"]
+up             = ["k", "up"]
+back           = ["h", "left", "esc"]
+enter          = ["l", "right", "enter"]
+top            = ["g", "home"]  # plain "g" needs a double press (gg motion)
+bottom         = ["G", "end"]
+half_page_down = ["ctrl-d"]
+half_page_up   = ["ctrl-u"]
+page_down      = ["ctrl-f"]
+page_up        = ["ctrl-b"]
+search         = ["/"]
+search_next    = ["n"]
+search_prev    = ["N"]
+goto           = ["."]
+repl           = [":"]
+external_repl  = ["R"]
+refresh        = ["r"]
+bookmark_add   = ["s"]
+bookmarks      = ["m"]
+history        = ["H"]
+delete_bookmark = ["d"]
+toggle_repl_preview = ["ctrl-r"]
+yank             = ["y"]
+
+# Colors for the UI. Every key below is optional: base keys propagate
+# to the granular keys that fall back to them, and granular keys
+# override. Values are color names ("black", "red", "green", "yellow",
+# "blue", "magenta", "cyan", "gray", "darkgray", "lightred",
+# "lightgreen", "lightyellow", "lightblue", "lightmagenta",
+# "lightcyan", "white", "reset") or hex ("#rrggbb" / "#rgb").
+# "background" defaults to the terminal's own background.
+
+[theme]
+# Base colors
+foreground            = "#ebdbb2"
+background            = "#282828"
+accent                = "#fabd2f"
+highlight_foreground  = "#282828"
+highlight_background  = "#fabd2f"
+border                = "#504945"
+dim                   = "#928374"
+error                 = "#fb4934"
+# Granular overrides (fall back to the base keys above)
+header_title          = "#fabd2f"
+header_text           = "#ebdbb2"
+status                = "#ebdbb2"
+hint                  = "#928374"
+list_border           = "#504945"
+preview_border        = "#504945"
+repl_border           = "#504945"
+list_text             = "#ebdbb2"
+annotation            = "#928374"
+kind                  = "#fabd2f"
+value                 = "#ebdbb2"
+# Per-value-type colors (annotations + preview summary)
+type_set              = "#83a598"
+type_list             = "#fe8019"
+type_string           = "#b8bb26"
+type_int              = "#d3869b"
+type_float            = "#d3869b"
+type_bool             = "#d65d0e"
+type_path             = "#8ec07c"
+type_null             = "#928374"
+type_lambda           = "#b16286"
+type_error            = "#fb4934"
+
+[settings]
+# Maximum height (rows) of the repl output box (Ctrl-R toggles it).
+repl_preview_max_height = 20
