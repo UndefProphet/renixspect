@@ -15,7 +15,11 @@ An interactive TUI for inspecting Nix flakes and arbitrary Nix expressions.
 A from-scratch variant inspired by the unmaintained
 [nix-inspect](https://github.com/bluskript/nix-inspect).
 
-![renixspect inspecting nixosConfigurations.lap.config.services](assets/inspecting-laptop-config.png)
+<p align="center">
+  <img src="assets/inspecting-laptop-config-loading.png" alt="renixspect inspecting nixosConfigurations.lap.config.palette while siblings are still loading" width="49%" />
+  <img src="assets/inspecting-laptop-config-loaded.png" alt="renixspect after loading: palette selected with types annotated" width="49%" />
+</p>
+<p align="center"><i>while loading → loaded</i></p>
 
 ## Usage
 
