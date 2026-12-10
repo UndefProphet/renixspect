@@ -283,6 +283,7 @@ yank             = ["y"]
 # Base colors
 foreground            = "#ebdbb2"
 background            = "#282828"
+background_opacity    = 1.0   # <1.0 = transparent (terminal shows through)
 accent                = "#fabd2f"
 highlight_foreground  = "#282828"
 highlight_background  = "#fabd2f"
@@ -327,6 +328,12 @@ pub struct Theme {
     // Base
     pub foreground: Color,
     pub background: Option<Color>,
+    /// 1.0 = paint `background` opaquely (default). Below 1.0 the
+    /// background is not painted at all (transparent cells), so the
+    /// terminal emulator's own background/opacity shows through —
+    /// ratatui cells have no per-cell alpha, so partial values defer
+    /// alpha entirely to the terminal.
+    pub background_opacity: f32,
     pub accent: Color,
     pub highlight_foreground: Color,
     pub highlight_background: Color,
@@ -364,6 +371,7 @@ impl Default for Theme {
         Theme {
             foreground: Color::White,
             background: None,
+            background_opacity: 1.0,
             accent: Color::Cyan,
             highlight_foreground: Color::Black,
             highlight_background: Color::Cyan,
@@ -396,6 +404,16 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// The background to actually paint: `None` (transparent cells,
+    /// terminal shows through) when `background_opacity < 1.0`.
+    pub fn effective_background(&self) -> Option<Color> {
+        if self.background_opacity < 1.0 {
+            None
+        } else {
+            self.background
+        }
+    }
+
     /// Color for a value-kind annotation/summary (`"set"`, `"int"`, …).
     pub fn type_color(&self, kind: &str) -> Color {
         match kind {
@@ -413,7 +431,15 @@ impl Theme {
         }
     }
 
-    fn apply(&mut self, values: &HashMap<String, String>, warning: &mut Option<String>) {
+    fn apply(
+        &mut self,
+        values: &HashMap<String, String>,
+        opacity: Option<f32>,
+        warning: &mut Option<String>,
+    ) {
+        if let Some(v) = opacity.filter(|v| v.is_finite()) {
+            self.background_opacity = v.clamp(0.0, 1.0);
+        }
         // Pre-parse everything so order of application is deterministic:
         // base keys (with propagation) first, granular keys after.
         let mut parsed: HashMap<&str, Color> = HashMap::new();
@@ -617,7 +643,7 @@ struct RawConfig {
     #[serde(default)]
     keybindings: HashMap<String, Vec<String>>,
     #[serde(default)]
-    theme: HashMap<String, String>,
+    theme: HashMap<String, toml::Value>,
     #[serde(default)]
     settings: RawSettings,
 }
@@ -685,7 +711,34 @@ impl Store {
                             specs.insert(name.clone(), keys.clone());
                         }
                     }
-                    theme.apply(&raw.theme, &mut warning);
+                    // Theme values are TOML values: colors are strings,
+                    // background_opacity is a float (int/string also
+                    // accepted). Extract each appropriately.
+                    let mut color_values: HashMap<String, String> = HashMap::new();
+                    let mut opacity: Option<f32> = None;
+                    for (key, value) in &raw.theme {
+                        if key == "background_opacity" {
+                            let parsed = match value {
+                                toml::Value::Float(f) => Some(*f as f32),
+                                toml::Value::Integer(i) => Some(*i as f32),
+                                toml::Value::String(s) => s.trim().parse::<f32>().ok(),
+                                _ => None,
+                            };
+                            match parsed.filter(|v| v.is_finite()) {
+                                Some(v) => opacity = Some(v),
+                                None => {
+                                    if warning.is_none() {
+                                        warning = Some(format!(
+                                            "theme: invalid opacity `{value}` for `background_opacity`"
+                                        ));
+                                    }
+                                }
+                            }
+                        } else if let toml::Value::String(s) = value {
+                            color_values.insert(key.clone(), s.clone());
+                        }
+                    }
+                    theme.apply(&color_values, opacity, &mut warning);
                     if let Some(h) = raw.settings.repl_preview_max_height {
                         settings.repl_preview_max_height = h;
                     }
@@ -863,6 +916,7 @@ mod tests {
         let expected = [
             "foreground",
             "background",
+            "background_opacity",
             "accent",
             "highlight_foreground",
             "highlight_background",
@@ -894,11 +948,35 @@ mod tests {
         assert_eq!(raw.theme.len(), expected.len(), "theme key count");
         for key in expected {
             assert!(raw.theme.contains_key(key), "missing theme key {key}");
-            assert!(
-                parse_color(&raw.theme[key]).is_some(),
-                "bad color for {key}"
-            );
+            if key == "background_opacity" {
+                assert!(
+                    matches!(
+                        raw.theme[key],
+                        toml::Value::Float(_) | toml::Value::Integer(_) | toml::Value::String(_)
+                    ),
+                    "bad opacity value"
+                );
+            } else {
+                assert!(
+                    raw.theme[key].as_str().and_then(parse_color).is_some(),
+                    "bad color for {key}"
+                );
+            }
         }
+
+        // Opacity: <1.0 means transparent (no painted background).
+        let mut themed = Theme::default();
+        let mut warning = None;
+        themed.apply(
+            &HashMap::from([("background".to_string(), "#282828".to_string())]),
+            Some(0.85),
+            &mut warning,
+        );
+        assert_eq!(themed.background_opacity, 0.85);
+        assert_eq!(themed.effective_background(), None);
+        let mut themed = Theme::default();
+        themed.apply(&HashMap::new(), Some(2.5), &mut warning);
+        assert_eq!(themed.background_opacity, 1.0); // clamped
 
         // Base propagation + granular override wins.
         let mut theme = Theme::default();
@@ -909,6 +987,7 @@ mod tests {
                 ("dim".to_string(), "#00ff00".to_string()),
                 ("type_int".to_string(), "#0000ff".to_string()),
             ]),
+            None,
             &mut warning,
         );
         assert_eq!(theme.accent, Color::Rgb(255, 0, 0));

@@ -51,6 +51,7 @@ yank             = ["y"]
 # Base colors
 foreground            = "#ebdbb2"
 background            = "#282828"
+background_opacity    = 1.0   # <1.0 = transparent (terminal shows through)
 accent                = "#fabd2f"
 highlight_foreground  = "#282828"
 highlight_background  = "#fabd2f"

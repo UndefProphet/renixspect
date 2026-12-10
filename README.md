@@ -86,7 +86,8 @@ Colors live under `[theme]` in the same file. A value is a color name
 [theme]
 # Base colors
 foreground            = "#ebdbb2"
-background            = "#282828"   # optional; defaults to the terminal's
+background            = "#282828"
+background_opacity    = 1.0   # <1.0 = transparent (terminal shows through)   # optional; defaults to the terminal's
 accent                = "#fabd2f"
 highlight_foreground  = "#282828"
 highlight_background  = "#fabd2f"
@@ -120,7 +121,11 @@ type_error            = "#fb4934"
 
 Every key is optional: base keys (`foreground`, `accent`, `border`,
 `dim`, `error`) propagate to the granular/per-type keys that fall back
-to them, and granular keys override. Unknown colors are ignored with a
+to them, and granular keys override. `background_opacity` below `1.0`
+stops the app painting its background at all, so your terminal's own
+background/opacity shows through (cells carry no per-cell alpha, so
+the effective transparency is your terminal emulator's). Unknown
+colors are ignored with a
 warning in the status line instead of breaking startup. Configs written
 by older versions keep working — missing entries fall back to defaults.
 

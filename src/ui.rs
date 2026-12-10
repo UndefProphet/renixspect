@@ -19,7 +19,7 @@ use crate::nix::{truncate, ChildInfo, Node};
 
 fn fg_style(theme: &Theme, color: Color) -> Style {
     let mut style = Style::default().fg(color);
-    if let Some(bg) = theme.background {
+    if let Some(bg) = theme.effective_background() {
         style = style.bg(bg);
     }
     style
@@ -29,7 +29,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.sync_list_states();
     let area = frame.area();
     let theme = &app.store.theme;
-    if let Some(bg) = theme.background {
+    if let Some(bg) = theme.effective_background() {
         frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
 
@@ -128,7 +128,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
 fn themed_block(theme: &Theme, title: String, border: Color) -> Block<'static> {
     let mut block = Block::default().title(title).borders(Borders::ALL);
     block = block.border_style(fg_style(theme, border));
-    if let Some(bg) = theme.background {
+    if let Some(bg) = theme.effective_background() {
         block = block.style(Style::default().bg(bg));
     }
     block
