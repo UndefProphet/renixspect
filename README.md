@@ -26,10 +26,26 @@ A from-scratch variant inspired by the unmaintained
 </p>
 <p align="center"><i>the built-in repl — type a path and the inspector navigates there</i></p>
 
+## Run it
+
+```bash
+nix run git+https://tangled.org/clanker.uprph.dev/renixspect
+```
+
+No checkout needed — Nix fetches and builds it. To inspect something
+specific, pass flags after `--`:
+
+```bash
+nix run git+https://tangled.org/clanker.uprph.dev/renixspect -- --path ~/dev/my-nixos
+nix run git+https://tangled.org/clanker.uprph.dev/renixspect -- --expr '{ a = { b = 1; }; }'
+```
+
+From a local checkout it's just `nix run .#` in the repo root.
+
 ## Usage
 
 ```
-nix run github:<you>/renixspect            # /etc/nixos, else ./flake.nix
+nix run git+https://tangled.org/clanker.uprph.dev/renixspect   # /etc/nixos, else ./flake.nix in cwd
 renixspect --path ~/dev/my-nixos           # a flake dir / flake.nix / .nix file
 renixspect --expr '{ a = { b = 1; }; }'    # any expression
 ```
