@@ -227,6 +227,28 @@ fn item_label<'a>(
             ann,
             fg_style(theme, theme.type_color(&info.kind)),
         ));
+    } else if let Some(node) = {
+        let mut child = parent.to_vec();
+        child.push(name.to_string());
+        app.node_at(&child)
+    } {
+        // No kinds info (e.g. a repl assignment row at the root): fall
+        // back to annotating from the fetched node itself.
+        let (ann_text, kind_key) = match node {
+            Node::Attrs(keys) => (format!("<set> {{{}}}", keys.len()), "set".to_string()),
+            Node::List(items) => (format!("<list> [{}]", items.len()), "list".to_string()),
+            Node::Scalar { kind, value } => (
+                format!("<{}> {}", kind, scalar_preview(Some(value))),
+                kind.clone(),
+            ),
+            Node::Function => ("<lambda>".to_string(), "lambda".to_string()),
+        };
+        let ann = format!("  {}", ann_text);
+        left_len += ann.chars().count();
+        spans.push(Span::styled(
+            ann,
+            fg_style(theme, theme.type_color(&kind_key)),
+        ));
     }
     if let Some(bar) = item_loading_bar(theme, app, parent, name) {
         let avail = avail_width as usize;
@@ -248,7 +270,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
             // Inner width minus borders and the highlight symbol, so
             // right-aligned loading bars land on the last column.
             let avail = area.width.saturating_sub(4);
-            let items: Vec<ListItem> = match app.children_of(&current) {
+            let items: Vec<ListItem> = match app.children_of_display(&current) {
                 Some(children) => children
                     .iter()
                     .map(|c| ListItem::new(item_label(&theme, app, &current, c, avail)))

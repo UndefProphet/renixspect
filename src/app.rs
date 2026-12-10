@@ -28,6 +28,8 @@ pub enum Job {
         path: Vec<String>,
         prefetch: bool,
         epoch: u64,
+        /// Non-empty when `path` starts with a repl assignment variable.
+        assignments: Vec<(String, String)>,
     },
     /// Batched kind annotations for the children of `path`.
     /// Cancellable via `epoch` like prefetch fetches.
@@ -35,11 +37,13 @@ pub enum Job {
         gen: u64,
         path: Vec<String>,
         epoch: u64,
+        assignments: Vec<(String, String)>,
     },
     Repl {
         gen: u64,
         line: String,
         current: Vec<String>,
+        assignments: Vec<(String, String)>,
     },
 }
 
@@ -85,9 +89,51 @@ fn max_parallel_evals() -> usize {
 struct WorkerState {
     repl: Option<crate::repl::ReplProcess>,
     repl_gen: u64,
+    /// Cached whether the root value is an attribute set (needed to
+    /// generate assignment-scoped expressions).
+    root_is_attrs: Option<bool>,
 }
 
 impl WorkerState {
+    fn ensure_repl(&mut self, nix: &str, root_expr: &str, pool_gen: &Arc<AtomicU64>) -> bool {
+        if self.repl.is_none() {
+            match crate::repl::ReplProcess::spawn(nix, root_expr) {
+                Ok(p) => {
+                    self.repl = Some(p);
+                    self.repl_gen = pool_gen.load(Ordering::SeqCst);
+                    self.root_is_attrs = None;
+                }
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn drop_repl(&mut self) {
+        self.repl = None;
+        self.root_is_attrs = None;
+    }
+
+    fn root_is_attrs(&mut self, nix: &str, root_expr: &str, pool_gen: &Arc<AtomicU64>) -> bool {
+        if let Some(v) = self.root_is_attrs {
+            return v;
+        }
+        let result = if self.ensure_repl(nix, root_expr, pool_gen) {
+            match self.repl.as_mut().unwrap().shallow(&[]) {
+                Ok(node) => Ok(matches!(node, Node::Attrs(_))),
+                Err(_) => {
+                    self.drop_repl();
+                    nix::fetch_shallow(nix, root_expr, &[]).map(|n| matches!(n, Node::Attrs(_)))
+                }
+            }
+        } else {
+            nix::fetch_shallow(nix, root_expr, &[]).map(|n| matches!(n, Node::Attrs(_)))
+        };
+        let value = result.unwrap_or(false);
+        self.root_is_attrs = Some(value);
+        value
+    }
+
     /// Shallow fetch via the persistent repl, falling back to a fresh
     /// `nix eval` subprocess on any repl failure (spawn, protocol,
     /// evaluation error — the subprocess surfaces the real message).
@@ -98,20 +144,40 @@ impl WorkerState {
         pool_gen: &Arc<AtomicU64>,
         path: &[String],
     ) -> Result<Node, String> {
-        if self.repl.is_none() {
-            match crate::repl::ReplProcess::spawn(nix, root_expr) {
-                Ok(p) => {
-                    self.repl = Some(p);
-                    self.repl_gen = pool_gen.load(Ordering::SeqCst);
-                }
-                Err(_) => return nix::fetch_shallow(nix, root_expr, path),
-            }
+        if !self.ensure_repl(nix, root_expr, pool_gen) {
+            return nix::fetch_shallow(nix, root_expr, path);
         }
         match self.repl.as_mut().unwrap().shallow(path) {
             Ok(node) => Ok(node),
             Err(_) => {
-                self.repl = None;
+                self.drop_repl();
                 nix::fetch_shallow(nix, root_expr, path)
+            }
+        }
+    }
+
+    fn shallow_scoped(
+        &mut self,
+        nix: &str,
+        root_expr: &str,
+        pool_gen: &Arc<AtomicU64>,
+        assignments: &[(String, String)],
+        path: &[String],
+    ) -> Result<Node, String> {
+        let root_is_attrs = self.root_is_attrs(nix, root_expr, pool_gen);
+        if !self.ensure_repl(nix, root_expr, pool_gen) {
+            return nix::fetch_shallow_scoped(nix, root_expr, assignments, root_is_attrs, path);
+        }
+        match self
+            .repl
+            .as_mut()
+            .unwrap()
+            .shallow_scoped(assignments, root_is_attrs, path)
+        {
+            Ok(node) => Ok(node),
+            Err(_) => {
+                self.drop_repl();
+                nix::fetch_shallow_scoped(nix, root_expr, assignments, root_is_attrs, path)
             }
         }
     }
@@ -123,20 +189,40 @@ impl WorkerState {
         pool_gen: &Arc<AtomicU64>,
         path: &[String],
     ) -> Result<Vec<ChildInfo>, String> {
-        if self.repl.is_none() {
-            match crate::repl::ReplProcess::spawn(nix, root_expr) {
-                Ok(p) => {
-                    self.repl = Some(p);
-                    self.repl_gen = pool_gen.load(Ordering::SeqCst);
-                }
-                Err(_) => return nix::fetch_kinds(nix, root_expr, path),
-            }
+        if !self.ensure_repl(nix, root_expr, pool_gen) {
+            return nix::fetch_kinds(nix, root_expr, path);
         }
         match self.repl.as_mut().unwrap().kinds(path) {
             Ok(infos) => Ok(infos),
             Err(_) => {
-                self.repl = None;
+                self.drop_repl();
                 nix::fetch_kinds(nix, root_expr, path)
+            }
+        }
+    }
+
+    fn kinds_scoped(
+        &mut self,
+        nix: &str,
+        root_expr: &str,
+        pool_gen: &Arc<AtomicU64>,
+        assignments: &[(String, String)],
+        path: &[String],
+    ) -> Result<Vec<ChildInfo>, String> {
+        let root_is_attrs = self.root_is_attrs(nix, root_expr, pool_gen);
+        if !self.ensure_repl(nix, root_expr, pool_gen) {
+            return nix::fetch_kinds_scoped(nix, root_expr, assignments, root_is_attrs, path);
+        }
+        match self
+            .repl
+            .as_mut()
+            .unwrap()
+            .kinds_scoped(assignments, root_is_attrs, path)
+        {
+            Ok(infos) => Ok(infos),
+            Err(_) => {
+                self.drop_repl();
+                nix::fetch_kinds_scoped(nix, root_expr, assignments, root_is_attrs, path)
             }
         }
     }
@@ -167,6 +253,7 @@ pub fn spawn_worker(
             let mut state = WorkerState {
                 repl: None,
                 repl_gen: 0,
+                root_is_attrs: None,
             };
             loop {
                 let job = {
@@ -199,20 +286,44 @@ pub fn spawn_worker(
                 // Refresh bumped the pool generation: kill the stale
                 // repl (its root value is memoized) and respawn lazily.
                 if state.repl.is_some() && state.repl_gen != pool_gen.load(Ordering::SeqCst) {
-                    state.repl = None;
+                    state.drop_repl();
                 }
 
                 let reply = match job {
-                    Job::Fetch { gen, path, .. } => {
-                        let result = state.shallow(&nix, &root_expr, &pool_gen, &path);
+                    Job::Fetch {
+                        gen,
+                        path,
+                        assignments,
+                        ..
+                    } => {
+                        let result = if assignments.is_empty() {
+                            state.shallow(&nix, &root_expr, &pool_gen, &path)
+                        } else {
+                            state.shallow_scoped(&nix, &root_expr, &pool_gen, &assignments, &path)
+                        };
                         Reply::Fetched { gen, path, result }
                     }
-                    Job::Kinds { gen, path, .. } => {
-                        let result = state.kinds(&nix, &root_expr, &pool_gen, &path);
+                    Job::Kinds {
+                        gen,
+                        path,
+                        assignments,
+                        ..
+                    } => {
+                        let result = if assignments.is_empty() {
+                            state.kinds(&nix, &root_expr, &pool_gen, &path)
+                        } else {
+                            state.kinds_scoped(&nix, &root_expr, &pool_gen, &assignments, &path)
+                        };
                         Reply::KindsDone { gen, path, result }
                     }
-                    Job::Repl { gen, line, current } => {
-                        let outcome = nix::eval_repl(&nix, &root_expr, &current, &line);
+                    Job::Repl {
+                        gen,
+                        line,
+                        current,
+                        assignments,
+                    } => {
+                        let outcome =
+                            nix::eval_repl(&nix, &root_expr, &current, &line, &assignments);
                         Reply::ReplDone { gen, line, outcome }
                     }
                 };
@@ -358,6 +469,14 @@ pub struct App {
     repl_pending: bool,
     repl_hist_idx: Option<usize>,
     repl_draft: String,
+    /// Session variables from repl assignment lines (`a = { … }`),
+    /// passed as a let-bound snapshot on every repl evaluation.
+    repl_assignments: Vec<(String, String)>,
+    /// Root children merged with assignment names (sorted), when any
+    /// repl assignments exist; None = use the real root children.
+    virtual_root_children: Option<Vec<String>>,
+    /// Assignments from the in-flight repl line, stored on success.
+    pending_assignments: Option<Vec<(String, String)>>,
     repl_completion: Option<(Vec<String>, usize)>, // (candidates, idx)
     busy_since: Option<Instant>,
 
@@ -411,6 +530,9 @@ impl App {
             repl_pending: false,
             repl_hist_idx: None,
             repl_draft: String::new(),
+            repl_assignments: Vec::new(),
+            virtual_root_children: None,
+            pending_assignments: None,
             repl_completion: None,
             busy_since: None,
             status: warning.unwrap_or_default(),
@@ -474,6 +596,7 @@ impl App {
         self.kinds_started.insert(path.to_vec(), Instant::now());
         let _ = self.job_tx.send(Job::Kinds {
             gen: self.gen,
+            assignments: self.assignments_for(path),
             path: path.to_vec(),
             epoch: self.prefetch_epoch.load(Ordering::SeqCst),
         });
@@ -514,20 +637,81 @@ impl App {
     }
 
     /// Selection index for a path, clamped to its children if known.
+    /// Children as displayed: at the root, repl assignment names are
+    /// merged in (sorted) so assignments appear in the tree.
+    pub fn children_of_display(&self, path: &[String]) -> Option<Vec<String>> {
+        if path.is_empty() {
+            if let Some(merged) = &self.virtual_root_children {
+                return Some(merged.clone());
+            }
+        }
+        self.children_of(path).map(|c| c.to_vec())
+    }
+
+    fn display_len(&self, path: &[String]) -> Option<usize> {
+        if path.is_empty() {
+            if let Some(merged) = &self.virtual_root_children {
+                return Some(merged.len());
+            }
+        }
+        self.children_of(path).map(|c| c.len())
+    }
+
+    fn display_child_name(&self, path: &[String], idx: usize) -> Option<String> {
+        if path.is_empty() {
+            if let Some(merged) = &self.virtual_root_children {
+                return merged.get(idx).cloned();
+            }
+        }
+        self.children_of(path).and_then(|c| c.get(idx)).cloned()
+    }
+
+    /// Rebuild the merged root list from the real root children plus
+    /// assignment names. Called when the root node arrives and when a
+    /// repl assignment is stored.
+    fn refresh_virtual_root(&mut self) {
+        if self.repl_assignments.is_empty() {
+            self.virtual_root_children = None;
+            return;
+        }
+        let Some(real) = self.children_of(&[]).map(|c| c.to_vec()) else {
+            self.virtual_root_children = None;
+            return;
+        };
+        let mut merged = real;
+        for (name, _) in &self.repl_assignments {
+            if !merged.contains(name) {
+                merged.push(name.clone());
+            }
+        }
+        merged.sort();
+        self.virtual_root_children = Some(merged);
+    }
+
+    /// Assignment snapshot for jobs whose path starts with a repl
+    /// variable (empty for ordinary root-relative paths).
+    fn assignments_for(&self, path: &[String]) -> Vec<(String, String)> {
+        match path.first() {
+            Some(first) if self.repl_assignments.iter().any(|(n, _)| n == first) => {
+                self.repl_assignments.clone()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn selection_of(&self, path: &[String]) -> usize {
         let sel = self.selections.get(path).copied().unwrap_or(0);
-        match self.children_of(path) {
-            Some(children) if !children.is_empty() => sel.min(children.len() - 1),
+        match self.display_len(path) {
+            Some(len) if len > 0 => sel.min(len - 1),
             _ => 0,
         }
     }
 
     pub fn selected_child_path(&self) -> Option<Vec<String>> {
         let current = self.current_path().to_vec();
-        let children = self.children_of(&current)?;
-        let name = children.get(self.selection_of(&current))?;
+        let name = self.display_child_name(&current, self.selection_of(&current))?;
         let mut path = current;
-        path.push(name.clone());
+        path.push(name);
         Some(path)
     }
 
@@ -576,6 +760,7 @@ impl App {
         self.fetch_started.insert(path.to_vec(), Instant::now());
         let _ = self.job_tx.send(Job::Fetch {
             gen: self.gen,
+            assignments: self.assignments_for(path),
             path: path.to_vec(),
             prefetch,
             epoch: if prefetch {
@@ -591,8 +776,8 @@ impl App {
     /// later is instant. Small lists are prefetched whole; large ones
     /// only around the current selection.
     pub fn prefetch_children(&mut self, parent: &[String]) {
-        let children: Vec<String> = match self.children_of(parent) {
-            Some(c) => c.to_vec(),
+        let children: Vec<String> = match self.children_of_display(parent) {
+            Some(c) => c,
             None => return,
         };
         let len = children.len();
@@ -633,7 +818,7 @@ impl App {
         // Point each parent's selection at the segment we came from.
         for (i, parent) in prefixes(path).iter().enumerate().take(path.len()) {
             let segment = &path[i];
-            if let Some(children) = self.children_of(parent) {
+            if let Some(children) = self.children_of_display(parent) {
                 if let Some(pos) = children.iter().position(|c| c == segment) {
                     self.selections.insert(parent.clone(), pos);
                 }
@@ -723,6 +908,7 @@ impl App {
                                     *sel = len - 1;
                                 }
                             }
+                            let is_root = path.is_empty();
                             self.cache.insert(
                                 path,
                                 CacheEntry::Ready {
@@ -730,6 +916,9 @@ impl App {
                                     fetched_at: Instant::now(),
                                 },
                             );
+                            if is_root {
+                                self.refresh_virtual_root();
+                            }
                         }
                         Err(e) => {
                             if arrived_is_current {
@@ -849,6 +1038,7 @@ impl App {
                     }
                     self.repl_pending = false;
                     self.repl_preview_open = true;
+                    let pending = self.pending_assignments.take();
                     match outcome {
                         Ok(ReplOutcome::Navigate(path)) => {
                             self.repl_output =
@@ -857,6 +1047,42 @@ impl App {
                             self.status = format!("→ {}", format_path(&path));
                         }
                         Ok(ReplOutcome::Output(text)) => {
+                            // Assignment line succeeded: persist its
+                            // variables for subsequent repl lines, and
+                            // surface them at the root of the tree.
+                            if let Some(pairs) = pending {
+                                let prev_selected = if self.current_path().is_empty() {
+                                    self.selected_child_path().and_then(|p| p.last().cloned())
+                                } else {
+                                    None
+                                };
+                                let new_names: Vec<String> =
+                                    pairs.iter().map(|(n, _)| n.clone()).collect();
+                                for (name, rhs) in pairs {
+                                    match self.repl_assignments.iter_mut().find(|(n, _)| *n == name)
+                                    {
+                                        Some(slot) => slot.1 = rhs,
+                                        None => self.repl_assignments.push((name, rhs)),
+                                    }
+                                }
+                                self.refresh_virtual_root();
+                                // Fetch the new variables so their root
+                                // rows gain annotations right away.
+                                for name in &new_names {
+                                    self.ensure_fetch(&[name.clone()]);
+                                }
+                                if let Some(name) = prev_selected {
+                                    if let Some(pos) = self
+                                        .children_of_display(&[])
+                                        .and_then(|c| c.iter().position(|x| x == &name))
+                                    {
+                                        self.selections.insert(Vec::new(), pos);
+                                    }
+                                }
+                                if self.current_path().is_empty() {
+                                    self.ensure_selection_fetch();
+                                }
+                            }
                             self.repl_output = Some(format!("nix-repl> {}\n{}", line, text));
                         }
                         Err(e) => {
@@ -894,8 +1120,8 @@ impl App {
     // ---------- selection movement ----------
 
     fn move_selection(&mut self, path: &[String], delta: i64) {
-        let len = match self.children_of(path) {
-            Some(c) => c.len(),
+        let len = match self.display_len(path) {
+            Some(len) => len,
             None => return,
         };
         if len == 0 {
@@ -907,8 +1133,8 @@ impl App {
     }
 
     fn move_to(&mut self, path: &[String], index: usize) {
-        let len = match self.children_of(path) {
-            Some(c) if !c.is_empty() => c.len(),
+        let len = match self.display_len(path) {
+            Some(len) if len > 0 => len,
             _ => return,
         };
         self.selections.insert(path.to_vec(), index.min(len - 1));
@@ -926,8 +1152,8 @@ impl App {
     fn do_search_jump(&mut self, next: bool) {
         let current = self.current_path().to_vec();
         let query = self.search_query.clone();
-        let children: Vec<String> = match self.children_of(&current) {
-            Some(c) => c.to_vec(),
+        let children: Vec<String> = match self.children_of_display(&current) {
+            Some(c) => c,
             None => return,
         };
         if children.is_empty() || query.is_empty() {
@@ -956,7 +1182,7 @@ impl App {
         }
         let (last, parent) = segments.split_last().unwrap();
         self.ensure_fetch(parent);
-        let pos = match self.children_of(parent) {
+        let pos = match self.children_of_display(parent) {
             Some(children) => children.iter().position(|c| c == last),
             None => None,
         };
@@ -983,8 +1209,8 @@ impl App {
         };
         let parent = parent.to_vec();
         self.ensure_fetch(&parent);
-        let children: Vec<String> = match self.children_of(&parent) {
-            Some(c) => c.to_vec(),
+        let children: Vec<String> = match self.children_of_display(&parent) {
+            Some(c) => c,
             None => return,
         };
         // Continue an ongoing completion cycle if the input still shows
@@ -1038,10 +1264,12 @@ impl App {
         self.repl_pending = true;
         self.repl_completion = None;
         self.repl_preview_open = true;
+        self.pending_assignments = nix::parse_assignments(&line);
         self.mark_busy();
         self.status = "Evaluating…".to_string();
         let _ = self.job_tx.send(Job::Repl {
             gen: self.repl_gen,
+            assignments: self.repl_assignments.clone(),
             line,
             current: self.current_path().to_vec(),
         });
@@ -1228,7 +1456,7 @@ impl App {
             }
             Action::Top => self.move_to(&current, 0),
             Action::Bottom => {
-                let idx = self.children_of(&current).map(|c| c.len()).unwrap_or(0);
+                let idx = self.display_len(&current).unwrap_or(0);
                 self.move_to(&current, idx.saturating_sub(1));
             }
             Action::HalfPageDown => {
@@ -1978,6 +2206,70 @@ mod tests {
         assert!(
             app.node_at(&s15).is_none(),
             "s15 was fetched despite cancellation"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Repl assignment variables appear at the root of the tree and
+    /// their values fetch/navigate like real attributes.
+    #[test]
+    #[ignore = "spawns nix eval/repl subprocesses"]
+    fn assignment_vars_appear_at_root() {
+        use std::time::Duration;
+        let base =
+            std::env::temp_dir().join(format!("renixspect-assign-test-{}", std::process::id()));
+        let cfg = base.join("cfg");
+        let flake = base.join("flake");
+        std::fs::create_dir_all(&flake).unwrap();
+        std::fs::write(
+            flake.join("flake.nix"),
+            "{ outputs = { self }: { cfg = { v = 41; }; }; }\n",
+        )
+        .unwrap();
+        let store = Store::load(cfg);
+        let root_expr = format!("builtins.getFlake \"{}\"", flake.display());
+        let mut app = App::new(store, "test".into(), "nix".into(), root_expr);
+
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline && app.children_of(&[]).is_none() {
+            app.poll_replies();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.children_of(&[]).is_some(), "root never loaded");
+
+        app.repl_assignments
+            .push(("a".to_string(), "{ x = 41; }".to_string()));
+        app.refresh_virtual_root();
+        let display = app.children_of_display(&[]).unwrap();
+        assert!(
+            display.iter().any(|x| x == "a"),
+            "a not at root: {display:?}"
+        );
+
+        let a_path = vec!["a".to_string()];
+        app.ensure_fetch(&a_path);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline && app.node_at(&a_path).is_none() {
+            app.poll_replies();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            app.node_at(&a_path),
+            Some(&Node::Attrs(vec!["x".to_string()])),
+            "assignment a did not fetch as attrset"
+        );
+
+        let ax = vec!["a".to_string(), "x".to_string()];
+        app.ensure_fetch(&ax);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline && app.node_at(&ax).is_none() {
+            app.poll_replies();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            matches!(app.node_at(&ax), Some(Node::Scalar { kind, .. }) if kind == "int"),
+            "a.x did not fetch as int: {:?}",
+            app.node_at(&ax)
         );
         let _ = std::fs::remove_dir_all(&base);
     }

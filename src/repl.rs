@@ -107,6 +107,36 @@ impl ReplProcess {
         let json = self.query_json(&nix::repl_kinds_expr(path))?;
         Ok(nix::parse_children(Some(&json)))
     }
+
+    /// Assignment-scoped shallow fetch (path may start with a repl var).
+    pub fn shallow_scoped(
+        &mut self,
+        assignments: &[(String, String)],
+        root_is_attrs: bool,
+        path: &[String],
+    ) -> Result<Node, String> {
+        let json = self.query_json(&nix::repl_shallow_scoped_expr(
+            assignments,
+            root_is_attrs,
+            path,
+        ))?;
+        nix::parse_node(&json)
+    }
+
+    /// Assignment-scoped kinds fetch.
+    pub fn kinds_scoped(
+        &mut self,
+        assignments: &[(String, String)],
+        root_is_attrs: bool,
+        path: &[String],
+    ) -> Result<Vec<ChildInfo>, String> {
+        let json = self.query_json(&nix::repl_kinds_scoped_expr(
+            assignments,
+            root_is_attrs,
+            path,
+        ))?;
+        Ok(nix::parse_children(Some(&json)))
+    }
 }
 
 impl Drop for ReplProcess {
