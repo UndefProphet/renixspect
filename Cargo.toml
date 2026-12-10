@@ -1,0 +1,19 @@
+[package]
+name = "renixspect"
+version = "0.1.0"
+edition = "2021"
+description = "Interactive TUI for inspecting Nix flakes and expressions (a nix-inspect variant)"
+license = "MIT"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
