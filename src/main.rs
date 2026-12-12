@@ -21,7 +21,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crossterm::{
-    event::{self, Event},
+    event::{self, DisableMouseCapture, EnableMouseCapture, Event},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -215,20 +215,20 @@ fn install_panic_hook() {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(stdout(), LeaveAlternateScreen);
+        let _ = execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture);
         hook(info);
     }));
 }
 
 fn enter_terminal(terminal: &mut Terminal<CrosstermBackend<Stdout>>) {
     let _ = enable_raw_mode();
-    let _ = execute!(stdout(), EnterAlternateScreen);
+    let _ = execute!(stdout(), EnterAlternateScreen, EnableMouseCapture);
     let _ = terminal.clear();
 }
 
 fn leave_terminal() {
     let _ = disable_raw_mode();
-    let _ = execute!(stdout(), LeaveAlternateScreen);
+    let _ = execute!(stdout(), LeaveAlternateScreen, DisableMouseCapture);
 }
 
 /// Drop out of the TUI and run the native `nix repl`, then resume.
@@ -347,7 +347,7 @@ fn main() {
     let root_label = args.root.label();
 
     enable_raw_mode().expect("enable raw mode");
-    execute!(stdout(), EnterAlternateScreen).expect("enter alternate screen");
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture).expect("enter alternate screen");
     install_panic_hook();
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout())).expect("terminal");
 
@@ -401,8 +401,14 @@ fn run_loop(
                     }
                     dirty = true;
                 }
+                Event::Mouse(mouse) => {
+                    app.handle_mouse(mouse);
+                    if let Some(text) = app.take_yank() {
+                        app.status = clipboard_yank(&text);
+                    }
+                    dirty = true;
+                }
                 Event::Resize(_, _) => dirty = true,
-                // Mouse capture is not enabled; other events are ignored.
                 _ => {}
             }
         }

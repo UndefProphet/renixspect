@@ -66,6 +66,7 @@ screen/mode; the row above it shows status messages or input.
 | `.` | path navigator: starts from the current path, follows along as you type; `Tab` completes |
 | `:` | built-in repl (navigates the inspector, see above; `Tab` completes) |
 | `Ctrl-R` | collapse / expand the repl output box |
+| `J` / `K`, `Ctrl-e` / `Ctrl-y` | scroll the preview down / up (long values wrap; resets when the selection changes) |
 | `y` | yank selected value (or its path, for containers) to clipboard |
 | `R` | native `nix repl` (suspends the TUI) |
 | `s` | bookmark current path (prompts for a name) |
@@ -75,6 +76,12 @@ screen/mode; the row above it shows status messages or input.
 | `q` | quit |
 
 In the repl, `↑` / `↓` walk the repl history (persisted, see below).
+
+Mouse is supported when your terminal reports it:
+
+- wheel over the list moves the selection, over the preview scrolls it, and over the repl box scrolls its output (the box follows new output again when you scroll back down)
+- left click a list row: enters containers and yanks leaves; left click on the preview yanks the shown value
+- right click: go back one level (or leave the bookmarks/history screen)
 
 ## Configuration & state
 

@@ -12,12 +12,25 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 
 use crate::attrpath::{format_path, format_segment, parse_path, prefixes, split_last_dot};
 use crate::config::{Action, Store};
 use crate::nix::{self, ChildInfo, Node, ReplOutcome};
+
+/// Whether `(column, row)` lies inside `area`.
+fn rect_contains(area: Rect, column: u16, row: u16) -> bool {
+    area.width > 0
+        && area.height > 0
+        && column >= area.x
+        && column < area.x.saturating_add(area.width)
+        && row >= area.y
+        && row < area.y.saturating_add(area.height)
+}
 
 pub enum Job {
     /// Shallow node fetch (cheap: forces nothing below the target).
@@ -459,6 +472,12 @@ pub struct App {
 
     pub bookmark_sel: usize,
     pub history_sel: usize,
+    /// Vertical scroll offset (rows) of the preview pane, clamped to
+    /// the wrapped content when drawing.
+    pub preview_scroll: u16,
+    /// Path whose preview is currently shown; when it changes the
+    /// scroll offset resets to the top.
+    pub preview_target: Option<Vec<String>>,
     pub browser_state: ListState,
     pub bookmarks_state: ListState,
     pub history_state: ListState,
@@ -489,6 +508,12 @@ pub struct App {
     /// Text queued by the yank action for the main loop to copy.
     pending_yank: Option<String>,
     pub list_height: u16,
+    /// Pane rectangles from the last draw, for mouse hit-testing.
+    pub layout_list: Rect,
+    pub layout_preview: Rect,
+    pub layout_repl: Option<Rect>,
+    /// Repl box scroll offset counted back from the tail (0 = follow).
+    pub repl_scroll: u16,
 
     pending_top: bool,
     goto_snapshot: Option<(Vec<Vec<String>>, HashMap<Vec<String>, usize>)>,
@@ -524,6 +549,8 @@ impl App {
             reply_rx,
             bookmark_sel: 0,
             history_sel: 0,
+            preview_scroll: 0,
+            preview_target: None,
             browser_state: ListState::default(),
             bookmarks_state: ListState::default(),
             history_state: ListState::default(),
@@ -544,6 +571,10 @@ impl App {
             external_repl_requested: false,
             pending_yank: None,
             list_height: 10,
+            layout_list: Rect::default(),
+            layout_preview: Rect::default(),
+            layout_repl: None,
+            repl_scroll: 0,
             pending_top: false,
             goto_snapshot: None,
             goto_completion: None,
@@ -856,6 +887,7 @@ impl App {
     /// Cached values stay visible until fresh ones arrive.
     pub fn refresh(&mut self) {
         self.gen += 1;
+        self.preview_scroll = 0;
         // Restart persistent repl workers (fresh root evaluation) and
         // drop queued prefetches/kinds from before the refresh.
         self.pool_gen.fetch_add(1, Ordering::SeqCst);
@@ -1127,9 +1159,11 @@ impl App {
                                 }
                             }
                             self.repl_output = Some(format!("nix-repl> {}\n{}", line, text));
+                            self.repl_scroll = 0;
                         }
                         Err(e) => {
                             self.repl_output = Some(format!("nix-repl> {}\nerror: {}", line, e));
+                            self.repl_scroll = 0;
                         }
                     }
                 }
@@ -1442,6 +1476,134 @@ impl App {
         self.mode = Mode::Normal;
     }
 
+    // ---------- mouse ----------
+
+    /// Wheel notch size: rows for the preview/repl, items for the list.
+    const WHEEL_STEP: i64 = 3;
+
+    pub fn handle_mouse(&mut self, m: MouseEvent) {
+        if !matches!(self.mode, Mode::Normal) {
+            return;
+        }
+        match m.kind {
+            MouseEventKind::ScrollDown => self.mouse_wheel(m.column, m.row, Self::WHEEL_STEP),
+            MouseEventKind::ScrollUp => self.mouse_wheel(m.column, m.row, -Self::WHEEL_STEP),
+            // Left: enter a container or yank a leaf. Right: go back.
+            MouseEventKind::Down(MouseButton::Left) => self.mouse_left(m.column, m.row),
+            MouseEventKind::Down(MouseButton::Right) => self.perform_action(Action::Back),
+            _ => {}
+        }
+    }
+
+    fn mouse_wheel(&mut self, column: u16, row: u16, delta: i64) {
+        if let Some(area) = self.layout_repl {
+            if rect_contains(area, column, row) {
+                // `repl_scroll` counts back from the tail, so scrolling
+                // up (negative delta) means moving *into* the offset.
+                let max = self.repl_max_scroll() as i64;
+                self.repl_scroll = (self.repl_scroll as i64 - delta).clamp(0, max) as u16;
+                return;
+            }
+        }
+        if rect_contains(self.layout_list, column, row) {
+            match self.screen {
+                Screen::Browser => {
+                    let current = self.current_path().to_vec();
+                    self.move_selection(&current, delta);
+                    self.ensure_selection_fetch();
+                }
+                Screen::Bookmarks => {
+                    let len = self.store.bookmarks.len();
+                    if len > 0 {
+                        self.bookmark_sel =
+                            (self.bookmark_sel as i64 + delta).clamp(0, len as i64 - 1) as usize;
+                        self.ensure_list_preview_fetch();
+                    }
+                }
+                Screen::History => {
+                    let len = self.store.history.len();
+                    if len > 0 {
+                        self.history_sel =
+                            (self.history_sel as i64 + delta).clamp(0, len as i64 - 1) as usize;
+                        self.ensure_list_preview_fetch();
+                    }
+                }
+            }
+            return;
+        }
+        if rect_contains(self.layout_preview, column, row) {
+            let max = u16::MAX as i64;
+            self.preview_scroll = (self.preview_scroll as i64 + delta).clamp(0, max) as u16;
+        }
+    }
+
+    fn mouse_left(&mut self, column: u16, row: u16) {
+        if rect_contains(self.layout_list, column, row) {
+            self.click_list_row(row);
+        } else if rect_contains(self.layout_preview, column, row) {
+            self.start_yank();
+        }
+    }
+
+    /// Select the clicked list row; a container is entered, a leaf is
+    /// yanked (matching what left click means per the user's request).
+    fn click_list_row(&mut self, row: u16) {
+        let inner_top = self.layout_list.y + 1;
+        let inner_h = self.layout_list.height.saturating_sub(2);
+        if row < inner_top || row >= inner_top + inner_h {
+            return;
+        }
+        let line = (row - inner_top) as usize;
+        match self.screen {
+            Screen::Browser => {
+                let current = self.current_path().to_vec();
+                let Some(len) = self.display_len(&current) else {
+                    return;
+                };
+                let idx = self.browser_state.offset() + line;
+                if idx >= len {
+                    return;
+                }
+                self.selections.insert(current.clone(), idx);
+                let Some(name) = self.display_child_name(&current, idx) else {
+                    return;
+                };
+                let mut child = current;
+                child.push(name);
+                self.ensure_selection_fetch();
+                if self.leaf_kind(&child).is_some() {
+                    self.start_yank();
+                } else {
+                    self.perform_action(Action::EnterItem);
+                }
+            }
+            Screen::Bookmarks => {
+                let len = self.store.bookmarks.len();
+                let idx = self.bookmarks_state.offset() + line;
+                if idx < len {
+                    self.bookmark_sel = idx;
+                    self.perform_action(Action::EnterItem);
+                }
+            }
+            Screen::History => {
+                let len = self.store.history.len();
+                let idx = self.history_state.offset() + line;
+                if idx < len {
+                    self.history_sel = idx;
+                    self.perform_action(Action::EnterItem);
+                }
+            }
+        }
+    }
+
+    fn repl_max_scroll(&self) -> usize {
+        let (Some(area), Some(out)) = (self.layout_repl, self.repl_output.as_ref()) else {
+            return 0;
+        };
+        let inner = area.height.saturating_sub(2).max(1) as usize;
+        out.lines().count().saturating_sub(inner)
+    }
+
     fn handle_normal(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         let Some(action) = self.store.action_keys(code, modifiers) else {
             self.pending_top = false;
@@ -1462,6 +1624,11 @@ impl App {
             self.pending_top = false;
         }
 
+        self.perform_action(action);
+    }
+
+    /// Run an action, shared by the keyboard and mouse handlers.
+    fn perform_action(&mut self, action: Action) {
         // Actions available on every screen.
         match action {
             Action::Quit => {
@@ -1502,10 +1669,19 @@ impl App {
             }
             Action::ToggleReplPreview => {
                 self.repl_preview_open = !self.repl_preview_open;
+                self.repl_scroll = 0;
                 return;
             }
             Action::Yank => {
                 self.start_yank();
+                return;
+            }
+            Action::PreviewScrollDown => {
+                self.preview_scroll = self.preview_scroll.saturating_add(1);
+                return;
+            }
+            Action::PreviewScrollUp => {
+                self.preview_scroll = self.preview_scroll.saturating_sub(1);
                 return;
             }
             Action::BookmarkAdd => {

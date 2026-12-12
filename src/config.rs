@@ -112,6 +112,8 @@ pub enum Action {
     DeleteBookmark,
     ToggleReplPreview,
     Yank,
+    PreviewScrollDown,
+    PreviewScrollUp,
 }
 
 impl Action {
@@ -142,6 +144,8 @@ impl Action {
             DeleteBookmark => "delete_bookmark",
             ToggleReplPreview => "toggle_repl_preview",
             Yank => "yank",
+            PreviewScrollDown => "preview_scroll_down",
+            PreviewScrollUp => "preview_scroll_up",
         }
     }
     pub fn from_name(name: &str) -> Option<Action> {
@@ -171,10 +175,12 @@ impl Action {
             "delete_bookmark" => DeleteBookmark,
             "toggle_repl_preview" => ToggleReplPreview,
             "yank" => Yank,
+            "preview_scroll_down" => PreviewScrollDown,
+            "preview_scroll_up" => PreviewScrollUp,
             _ => return None,
         })
     }
-    pub fn all() -> [Action; 24] {
+    pub fn all() -> [Action; 26] {
         use Action::*;
         [
             Quit,
@@ -201,6 +207,8 @@ impl Action {
             DeleteBookmark,
             ToggleReplPreview,
             Yank,
+            PreviewScrollDown,
+            PreviewScrollUp,
         ]
     }
 }
@@ -231,6 +239,8 @@ pub fn default_keybinding_specs() -> Vec<(&'static str, Vec<&'static str>)> {
         ("delete_bookmark", vec!["d"]),
         ("toggle_repl_preview", vec!["ctrl-r"]),
         ("yank", vec!["y"]),
+        ("preview_scroll_down", vec!["J", "ctrl-e"]),
+        ("preview_scroll_up", vec!["K", "ctrl-y"]),
     ]
 }
 
@@ -270,6 +280,10 @@ history        = ["H"]
 delete_bookmark = ["d"]
 toggle_repl_preview = ["ctrl-r"]
 yank             = ["y"]
+# Scroll the preview pane (long strings wrap, so one step = one
+# wrapped row). Selection changes reset the scroll automatically.
+preview_scroll_down = ["J", "ctrl-e"]
+preview_scroll_up   = ["K", "ctrl-y"]
 
 # Colors for the UI. Every key below is optional: base keys propagate
 # to the granular keys that fall back to them, and granular keys
@@ -1007,6 +1021,8 @@ mod tests {
     fn default_config_parses() {
         let raw: RawConfig = toml::from_str(DEFAULT_CONFIG).unwrap();
         assert!(raw.keybindings.contains_key("quit"));
+        assert!(raw.keybindings.contains_key("preview_scroll_down"));
         assert!(Action::from_name("external_repl").is_some());
+        assert!(Action::from_name("preview_scroll_up").is_some());
     }
 }

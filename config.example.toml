@@ -38,6 +38,10 @@ history        = ["H"]
 delete_bookmark = ["d"]
 toggle_repl_preview = ["ctrl-r"]
 yank             = ["y"]
+# Scroll the preview pane (long strings wrap, so one step = one
+# wrapped row). Selection changes reset the scroll automatically.
+preview_scroll_down = ["J", "ctrl-e"]
+preview_scroll_up   = ["K", "ctrl-y"]
 
 # Colors for the UI. Every key below is optional: base keys propagate
 # to the granular keys that fall back to them, and granular keys

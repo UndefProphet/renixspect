@@ -45,6 +45,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .split(chunks[1]);
     // Inner height of the list (for half-page motions).
     app.list_height = body[0].height.saturating_sub(2).max(1);
+    // Pane rectangles for mouse hit-testing.
+    app.layout_list = body[0];
+    app.layout_preview = body[1];
+    app.layout_repl = if repl_height > 0 {
+        Some(chunks[2])
+    } else {
+        None
+    };
 
     draw_header(frame, app, chunks[0]);
     draw_list(frame, app, body[0]);
@@ -440,7 +448,7 @@ fn node_details(app: &App, path: &[String], lines: &mut Vec<Line>) {
     }
 }
 
-fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.store.theme.clone();
     let mut lines: Vec<Line> = Vec::new();
 
@@ -492,6 +500,13 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::from(title_path));
     }
 
+    // Show a different value → start reading from the top again.
+    let target = describe_path.clone().unwrap_or_default();
+    if app.preview_target.as_ref() != Some(&target) {
+        app.preview_scroll = 0;
+        app.preview_target = Some(target);
+    }
+
     let paragraph = Paragraph::new(Text::from(lines))
         .style(fg_style(&theme, theme.foreground))
         .block(themed_block(
@@ -500,12 +515,19 @@ fn draw_preview(frame: &mut Frame, app: &App, area: Rect) {
             theme.preview_border,
         ))
         .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    // Clamp the scroll offset to the wrapped content, so scrolling to
+    // the end and then moving back up responds immediately.
+    let max_scroll = paragraph
+        .line_count(area.width)
+        .saturating_sub(area.height as usize);
+    let scroll = (app.preview_scroll as usize).min(max_scroll) as u16;
+    app.preview_scroll = scroll;
+    frame.render_widget(paragraph.scroll((scroll, 0)), area);
 }
 
 /// The repl's own output, in a horizontal box along the bottom.
 /// Collapsible with the `toggle_repl_preview` action (default Ctrl-R).
-fn draw_repl_box(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_repl_box(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.store.theme.clone();
     let text: Vec<String> = match &app.repl_output {
         Some(output) => output.lines().map(str::to_string).collect(),
@@ -514,8 +536,12 @@ fn draw_repl_box(frame: &mut Frame, app: &App, area: Rect) {
             "Ctrl-R toggles this box".to_string(),
         ],
     };
-    let inner = area.height.saturating_sub(2) as usize;
-    let start = text.len().saturating_sub(inner.max(1));
+    let inner = area.height.saturating_sub(2).max(1) as usize;
+    // `repl_scroll` counts rows back from the tail; 0 follows new output.
+    let max_scroll = text.len().saturating_sub(inner);
+    let scroll = (app.repl_scroll as usize).min(max_scroll);
+    app.repl_scroll = scroll as u16;
+    let start = text.len().saturating_sub(inner + scroll);
     let lines: Vec<Line> = text[start..]
         .iter()
         .map(|l| Line::from(l.as_str()))
@@ -542,10 +568,15 @@ fn hints_for(app: &App) -> &'static str {
         Mode::Normal => match app.screen {
             Screen::Browser => {
                 "j/k move · h back · l enter · gg/G top/bottom · / search · . goto · : repl \
-                 · R native repl · r refresh · y yank · s bookmark · m marks · H history · q"
+                 · R native repl · r refresh · y yank · s bookmark · m marks · H history \
+                 · J/K scroll preview · q"
             }
-            Screen::Bookmarks => "j/k move · enter jump · d delete · esc/m back · q quit",
-            Screen::History => "j/k move · enter jump · d delete · esc/H back · q quit",
+            Screen::Bookmarks => {
+                "j/k move · enter jump · d delete · esc/m back · J/K scroll preview · q quit"
+            }
+            Screen::History => {
+                "j/k move · enter jump · d delete · esc/H back · J/K scroll preview · q quit"
+            }
         },
     }
 }
